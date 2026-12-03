@@ -747,3 +747,59 @@ func TestNewRestApiClient_AliasedClientsHaveIndependentTransports(t *testing.T) 
 	require.True(t, ok2)
 	assert.NotSame(t, t1, t2, "each aliased provider must have its own transport")
 }
+
+func TestNewRestApiClient_RequiresHTTPS(t *testing.T) {
+	certPEM, keyPEM, _, diags := generateSelfSignedCert()
+	if diags.HasError() {
+		t.Fatalf("generateSelfSignedCert() diagnostics = %v, want no error", diags)
+	}
+
+	for _, baseURL := range []*url.URL{
+		nil,
+		{Scheme: "http", Host: "example.com"},
+		{Scheme: "ftp", Host: "example.com"},
+		{Host: "example.com"},
+		{Scheme: "https"},
+	} {
+		for _, auth := range []struct {
+			name, username, password string
+			cert, key                []byte
+		}{
+			{name: "basic", username: "admin", password: "secret"},
+			{name: "certificate", cert: certPEM, key: keyPEM},
+		} {
+			t.Run(fmt.Sprintf("%v/%s", baseURL, auth.name), func(t *testing.T) {
+				client, diags := NewRestApiClient(nil, baseURL, auth.username, auth.password, nil, auth.cert, auth.key, true)
+				if client != nil || !diags.HasError() {
+					t.Fatalf("NewRestApiClient(%v) = %v, %v, want nil client and error", baseURL, client, diags)
+				}
+				if diags[0].Summary() != "Invalid Cloud Connector Instance URL" {
+					t.Errorf("NewRestApiClient(%v) diagnostics = %v, want invalid instance URL error", baseURL, diags)
+				}
+			})
+		}
+	}
+}
+
+func TestRestApiClient_RejectsHTTPSDowngrade(t *testing.T) {
+	plaintext := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("client followed redirect to plaintext HTTP endpoint")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plaintext.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plaintext.URL, http.StatusFound)
+	}))
+	defer secure.Close()
+	client, diags := createBasicAuthClient(secure.URL, secure.Client())
+	if diags.HasError() {
+		t.Fatalf("createBasicAuthClient(HTTPS) = %v, want no error", diags)
+	}
+	resp, diags := client.GetRequest("/api/v1/connector/version")
+	if resp != nil || !diags.HasError() {
+		t.Fatalf("GetRequest(HTTPS redirect to HTTP) = %v, %v, want nil response and error", resp, diags)
+	}
+	if !strings.Contains(diags[0].Detail(), "scheme downgrade") {
+		t.Errorf("GetRequest(HTTPS redirect to HTTP) diagnostics = %v, want scheme downgrade error", diags)
+	}
+}

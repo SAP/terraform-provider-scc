@@ -64,10 +64,10 @@ func (c *CloudConnectorProvider) Schema(_ context.Context, _ provider.SchemaRequ
 		MarkdownDescription: "The Terraform Provider for SAP Cloud Connector allows users to manage and configure SAP Cloud Connector instances within SAP BTP (Business Technology Platform). It enables automation of connectivity between SAP BTP subaccounts and on-premise systems using Terraform.",
 		Attributes: map[string]schema.Attribute{
 			"instance_url": schema.StringAttribute{
-				MarkdownDescription: "The URL of the Cloud Connector instance. This can also be sourced from the `SCC_INSTANCE_URL` environment variable.",
+				MarkdownDescription: "The HTTPS URL of the Cloud Connector instance. HTTPS is required for all authentication methods, even when `skip_ssl_validation` is enabled. This can also be sourced from the `SCC_INSTANCE_URL` environment variable.",
 				Optional:            true,
 				Validators: []validator.String{
-					stringvalidator.RegexMatches(regexp.MustCompile(`^https?://`), "must be a valid URL starting with http:// or https://"),
+					stringvalidator.RegexMatches(regexp.MustCompile(`(?i)^https://`), "must be a valid URL starting with https://"),
 				},
 			},
 			"username": schema.StringAttribute{
@@ -106,10 +106,6 @@ func (c *CloudConnectorProvider) Configure(ctx context.Context, req provider.Con
 	var config CloudConnectorProviderData
 	diags := req.Config.Get(ctx, &config)
 	resp.Diagnostics.Append(diags...)
-	if resp.Diagnostics.HasError() {
-		return
-	}
-
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -232,6 +228,14 @@ func ParseInstanceURL(instanceURL string, resp *provider.ConfigureResponse) *url
 			path.Root("instance_url"),
 			"Invalid Cloud Connector Instance URL",
 			fmt.Sprintf("Failed to parse the provided Cloud Connector Instance URL: %s. Error: %v", instanceURL, err),
+		)
+		return nil
+	}
+	if parsedURL.Scheme != "https" || parsedURL.Hostname() == "" {
+		resp.Diagnostics.AddAttributeError(
+			path.Root("instance_url"),
+			"Invalid Cloud Connector Instance URL",
+			"Set instance_url or SCC_INSTANCE_URL to an https:// URL with a hostname. HTTPS is required for all authentication methods, even when skip_ssl_validation is enabled.",
 		)
 		return nil
 	}

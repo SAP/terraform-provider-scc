@@ -17,8 +17,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	tfprovider "github.com/hashicorp/terraform-plugin-framework/provider"
+	"github.com/hashicorp/terraform-plugin-framework/provider/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 )
@@ -577,46 +580,65 @@ func TestSCCProvider_Configure_Success(t *testing.T) {
 // provider must refuse to connect over plain HTTP when Basic Auth credentials
 // are supplied, to prevent credential disclosure.
 func TestSCCProvider_Configure_HTTPWithBasicAuth_Rejected(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"version":"2.16.0"}`)
-	}))
-	defer srv.Close()
+	for _, source := range []string{"config", "environment"} {
+		t.Run(source, func(t *testing.T) {
+			for _, name := range []string{"SCC_CA_CERTIFICATE", "SCC_CLIENT_CERTIFICATE", "SCC_CLIENT_KEY"} {
+				t.Setenv(name, "")
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Error("Configure sent a request to a plaintext HTTP endpoint")
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, `{"version":"2.16.0"}`)
+			}))
+			defer srv.Close()
 
-	p := provider.NewWithClient(srv.Client())
-	schemaResp := &tfprovider.SchemaResponse{}
-	p.Schema(context.Background(), tfprovider.SchemaRequest{}, schemaResp)
+			p := provider.NewWithClient(srv.Client())
+			schemaResp := &tfprovider.SchemaResponse{}
+			p.Schema(context.Background(), tfprovider.SchemaRequest{}, schemaResp)
 
-	raw := tftypes.NewValue(
-		tftypes.Object{
-			AttributeTypes: map[string]tftypes.Type{
-				"instance_url":        tftypes.String,
-				"username":            tftypes.String,
-				"password":            tftypes.String,
-				"ca_certificate":      tftypes.String,
-				"client_certificate":  tftypes.String,
-				"client_key":          tftypes.String,
-				"skip_ssl_validation": tftypes.Bool,
-			},
-		},
-		map[string]tftypes.Value{
-			"instance_url":        tftypes.NewValue(tftypes.String, srv.URL),
-			"username":            tftypes.NewValue(tftypes.String, "admin"),
-			"password":            tftypes.NewValue(tftypes.String, "pass"),
-			"ca_certificate":      tftypes.NewValue(tftypes.String, nil),
-			"client_certificate":  tftypes.NewValue(tftypes.String, nil),
-			"client_key":          tftypes.NewValue(tftypes.String, nil),
-			"skip_ssl_validation": tftypes.NewValue(tftypes.Bool, nil),
-		},
-	)
+			instanceURL := tftypes.NewValue(tftypes.String, srv.URL)
+			if source == "environment" {
+				t.Setenv("SCC_INSTANCE_URL", srv.URL)
+				instanceURL = tftypes.NewValue(tftypes.String, nil)
+			}
+			raw := tftypes.NewValue(
+				tftypes.Object{
+					AttributeTypes: map[string]tftypes.Type{
+						"instance_url":        tftypes.String,
+						"username":            tftypes.String,
+						"password":            tftypes.String,
+						"ca_certificate":      tftypes.String,
+						"client_certificate":  tftypes.String,
+						"client_key":          tftypes.String,
+						"skip_ssl_validation": tftypes.Bool,
+					},
+				},
+				map[string]tftypes.Value{
+					"instance_url":        instanceURL,
+					"username":            tftypes.NewValue(tftypes.String, "admin"),
+					"password":            tftypes.NewValue(tftypes.String, "pass"),
+					"ca_certificate":      tftypes.NewValue(tftypes.String, nil),
+					"client_certificate":  tftypes.NewValue(tftypes.String, nil),
+					"client_key":          tftypes.NewValue(tftypes.String, nil),
+					"skip_ssl_validation": tftypes.NewValue(tftypes.Bool, true),
+				},
+			)
 
-	req := tfprovider.ConfigureRequest{
-		Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: raw},
+			req := tfprovider.ConfigureRequest{
+				Config: tfsdk.Config{Schema: schemaResp.Schema, Raw: raw},
+			}
+			resp := &tfprovider.ConfigureResponse{}
+			p.Configure(context.Background(), req, resp)
+
+			errors := resp.Diagnostics.Errors()
+			if len(errors) != 1 || errors[0].Summary() != "Invalid Cloud Connector Instance URL" {
+				t.Fatalf("Configure(HTTP) diagnostics = %v, want instance URL error", resp.Diagnostics)
+			}
+			if resp.ResourceData != nil || resp.DataSourceData != nil || resp.ListResourceData != nil || resp.ActionData != nil {
+				t.Error("Configure(HTTP) published a client despite invalid URL")
+			}
+		})
 	}
-	resp := &tfprovider.ConfigureResponse{}
-	p.Configure(context.Background(), req, resp)
-
-	assert.True(t, resp.Diagnostics.HasError(), "expected an error when using Basic Auth over HTTP")
 }
 
 func TestSCCProvider_Configure_AuthError(t *testing.T) {
@@ -759,4 +781,38 @@ func TestSCCProvider_Configure_ConnectionFails(t *testing.T) {
 	p.Configure(context.Background(), req, resp)
 
 	assert.True(t, resp.Diagnostics.HasError())
+}
+
+func TestSCCProvider_InstanceURLRequiresHTTPS(t *testing.T) {
+	var schemaResp tfprovider.SchemaResponse
+	provider.New().Schema(context.Background(), tfprovider.SchemaRequest{}, &schemaResp)
+	attribute := schemaResp.Schema.Attributes["instance_url"].(schema.StringAttribute)
+	for _, tc := range []struct {
+		url       string
+		wantError bool
+	}{
+		{url: "http://example.com", wantError: true},
+		{url: "HTTP://example.com", wantError: true},
+		{url: "ftp://example.com", wantError: true},
+		{url: "//example.com", wantError: true},
+		{url: "https://example.com:8443/proxy"},
+		{url: "HTTPS://example.com"},
+	} {
+		t.Run(tc.url, func(t *testing.T) {
+			var validationResp validator.StringResponse
+			for _, v := range attribute.Validators {
+				v.ValidateString(context.Background(), validator.StringRequest{
+					Path: path.Root("instance_url"), ConfigValue: types.StringValue(tc.url),
+				}, &validationResp)
+			}
+			if validationResp.Diagnostics.HasError() != tc.wantError {
+				t.Errorf("schema validation(%q) = %v, want error %t", tc.url, validationResp.Diagnostics, tc.wantError)
+			}
+			var resp tfprovider.ConfigureResponse
+			parsed := provider.ParseInstanceURL(tc.url, &resp)
+			if resp.Diagnostics.HasError() != tc.wantError || (parsed == nil) != tc.wantError {
+				t.Errorf("ParseInstanceURL(%q) = %v, %v, want error %t", tc.url, parsed, resp.Diagnostics, tc.wantError)
+			}
+		})
+	}
 }

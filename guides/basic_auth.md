@@ -2,18 +2,12 @@
 
 > **Breaking change notice**
 >
-> As of the latest provider version, `http://` URLs are **not permitted** when Basic Auth credentials are configured.
+> The Cloud Connector instance URL must use HTTPS for all authentication methods, whether configured through `instance_url` or `SCC_INSTANCE_URL`.
 > Basic Auth sends credentials as a base64-encoded header — transmitting them over a plain HTTP connection exposes them in clear text on the network.
 >
-> If you were using `instance_url = "http://..."` with `username`/`password`, you will now see:
-> ```
-> Error: Insecure instance_url
-> Basic Auth credentials must not be sent over a plain HTTP connection.
-> Use an https:// URL or switch to certificate-based authentication.
-> ```
->
-> **To fix:** change `instance_url` to `https://`, or switch to [certificate-based authentication](./cert_auth.md).
-> If the Cloud Connector uses a self-signed certificate, set `skip_ssl_validation = true` temporarily while you obtain the CA certificate — do not leave this enabled in production.
+> **To fix:** change any HTTP instance URL to the Cloud Connector's HTTPS endpoint.
+> For a self-signed certificate, configure `ca_certificate` with the trusted server CA certificate.
+> Certificate-based authentication also requires HTTPS. `skip_ssl_validation` does not permit HTTP connections.
 
 You would require a valid **username** and **password** of an [Administrator](https://help.sap.com/docs/connectivity/sap-btp-connectivity-cf/cloud-connector-initial-configuration#loiodb9170a7d97610148537d5a84bf79ba2__log_in) to get authenticated.
  
