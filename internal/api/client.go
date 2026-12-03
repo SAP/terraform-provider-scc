@@ -46,12 +46,11 @@ func NewRestApiClient(client *http.Client, baseURL *url.URL, username, password 
 		return nil, diags
 	}
 
-	// Reject plaintext HTTP when Basic Auth credentials are present — they
-	// would be transmitted base64-encoded (trivially reversible) over the wire.
-	if useBasicAuth && baseURL != nil && baseURL.Scheme == "http" {
+	// Both Basic Auth and client certificates require a TLS connection.
+	if baseURL == nil || baseURL.Scheme != "https" || baseURL.Hostname() == "" {
 		diags.AddError(
-			"Insecure instance_url",
-			"Basic Auth credentials must not be sent over a plain HTTP connection. Use an https:// URL or switch to certificate-based authentication.",
+			"Invalid Cloud Connector Instance URL",
+			"The Cloud Connector instance URL must use https:// and include a hostname. HTTPS is required for all authentication methods, even when skip_ssl_validation is enabled.",
 		)
 		return nil, diags
 	}
