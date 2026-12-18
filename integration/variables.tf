@@ -1,5 +1,6 @@
 variable "authentication_data" {
   type        = string
+  sensitive   = true
   description = "The subaccount authentication data required for connecting to the Cloud Connector."
 }
 
