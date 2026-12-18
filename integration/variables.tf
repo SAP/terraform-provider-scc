@@ -1,22 +1,12 @@
+variable "authentication_data" {
+  type        = string
+  description = "The subaccount authentication data required for connecting to the Cloud Connector."
+}
+
 variable "region_host" {
   type        = string
   description = "The host of the Cloud Connector region that specifies the SAP BTP region where the subaccount will be connected."
   default     = "cf.eu12.hana.ondemand.com"
-}
-
-variable "subaccount" {
-  type        = string
-  description = "The unique ID (GUID) of the SAP BTP subaccount to be connected via the Cloud Connector."
-}
-
-variable "cloud_user" {
-  type        = string
-  description = "The user ID for the specified SAP BTP subaccount and region, used to authenticate with the Cloud Connector."
-}
-
-variable "cloud_password" {
-  type        = string
-  description = "The password associated with the cloud user for authenticating with the Cloud Connector."
 }
 
 variable "virtual_host" {
