@@ -10,9 +10,6 @@ name: Integration Test - Terraform Provider
 
 on:
   workflow_dispatch:
-  # TEMPORARY: only for testing the authentication data flow, remove before merging
-  push:
-    branches: [test/jwt]
   schedule:
     - cron: "0 7 * * 1,3"
 
