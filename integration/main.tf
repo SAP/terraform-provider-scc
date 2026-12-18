@@ -4,15 +4,6 @@ locals {
   disclaimer_description             = "Please don't modify. This is used for integration tests."
 }
 
-# resource "scc_subaccount" "scc_sa" {
-#   region_host    = var.region_host
-#   subaccount     = var.subaccount
-#   cloud_user     = var.cloud_user
-#   cloud_password = var.cloud_password
-#   display_name   = local.prefix_integration_test_subaccount
-#   description    = local.disclaimer_description
-# }
-
 resource "scc_subaccount_using_auth" "scc_sa" {
   authentication_data = var.authentication_data
   display_name        = local.prefix_integration_test_subaccount
