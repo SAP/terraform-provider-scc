@@ -2,10 +2,15 @@ name: Integration Test - OpenTofu
 
 # Idea:
 # 1. Build the provider from the latest pull
-# 2. Setup OpenTofu
-# 3. Execute the integration test script
-# 4. All changes must apply
+# 2. Setup OpenTofu and the btp CLI
+# 3. Fetch the SCC authentication data of the target subaccount with the GitHub OIDC token
+#    (no stored passwords, see .github/scripts/fetch_scc_authentication_data.sh)
+# 4. Execute the integration test script, all changes must apply
 # 5. Destroy the infrastructure
+#
+# Everything runs in one job in the `scc` environment, which holds the SCC_* secrets (Cloud
+# Connector) and the BTP_* secrets (used to generate the authentication data).
+# The OIDC `sub` claim is repo:SAP/terraform-provider-scc:environment:scc.
 
 on:
   workflow_dispatch:
@@ -26,6 +31,11 @@ jobs:
     name: Integration Test for OpenTofu Provider
     runs-on: ubuntu-latest
 
+    # id-token is needed to request the GitHub OIDC token for the authentication data
+    permissions:
+      id-token: write
+      contents: read
+
     environment:
       name: scc
 
@@ -33,9 +43,6 @@ jobs:
       SCC_USERNAME: ${{ secrets.SCC_USERNAME }}
       SCC_PASSWORD: ${{ secrets.SCC_PASSWORD }}
       SCC_INSTANCE_URL: ${{ secrets.SCC_INSTANCE_URL }}
-      TF_VAR_subaccount: ${{ secrets.INTEGRATION_SUBACCOUNT_ID }}
-      TF_VAR_cloud_user: ${{ secrets.CLOUD_USER }}
-      TF_VAR_cloud_password: ${{ secrets.CLOUD_PASSWORD }}
 
     steps:
       - name: Check out Git repository
@@ -61,6 +68,22 @@ jobs:
         run: |
           go mod tidy && make install
 
+      - name: Install btp CLI
+        id: install_btp_cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Downloading the btp CLI means accepting the SAP developer license.
+          curl -sSfL \
+            -b "eula_3_2_agreed=tools.hana.ondemand.com/developer-license-3_2.txt" \
+            -o "$RUNNER_TEMP/btp-cli.tar.gz" \
+            "https://tools.hana.ondemand.com/additional/btp-cli-linux-amd64-latest.tar.gz"
+          mkdir -p "$RUNNER_TEMP/btp-cli"
+          tar -xzf "$RUNNER_TEMP/btp-cli.tar.gz" -C "$RUNNER_TEMP/btp-cli"
+          BTP_BIN=$(find "$RUNNER_TEMP/btp-cli" -type f -name btp | head -n 1)
+          dirname "$BTP_BIN" >> "$GITHUB_PATH"
+          "$BTP_BIN" --version
+
       - name: Remove init data and place override
         id: set_to_override
         shell: bash
@@ -68,6 +91,23 @@ jobs:
           rm -rf ${{ env.PATH_TO_TFSCRIPT }}/.terraform
           rm -rf ${{ env.PATH_TO_TFSCRIPT }}/.terraform.lock.hcl
           cp ${{ env.DEV_OVERRIDE }} ~/.terraformrc
+
+      # GitHub OIDC token -> btp CLI -> temporary service binding -> IAS -> XSUAA -> authentication
+      # data. Exports TF_VAR_authentication_data (masked) for the following steps and always
+      # deletes the binding again. See the header of the script for details.
+      # The data is valid for about 5 minutes, so this runs directly before the plan.
+      - name: Fetch SCC authentication data
+        id: fetch_auth_data
+        shell: bash
+        env:
+          BTP_CLI_URL: https://canary.cli.btp.int.sap
+          BTP_IDP: ${{ secrets.BTP_IDP }}
+          BTP_GLOBALACCOUNT: ${{ secrets.BTP_GLOBALACCOUNT }}
+          BTP_TARGET_SUBACCOUNT_ID: ${{ secrets.BTP_TARGET_SUBACCOUNT_ID }}
+          BTP_CONNECTIVITY_INSTANCE_ID: ${{ secrets.BTP_CONNECTIVITY_INSTANCE_ID }}
+          BTP_XSUAA_ORIGIN: ${{ secrets.BTP_XSUAA_ORIGIN }}
+          BTP_IAS_APP_CLIENT_ID: ${{ secrets.BTP_IAS_APP_CLIENT_ID }}
+        run: .github/scripts/fetch_scc_authentication_data.sh
 
       - name: Tofu Plan with local provider
         id: tofu_plan_local
@@ -131,7 +171,7 @@ jobs:
           exit 1
 
       - name: Tofu Destroy with local provider
-        if: always()
+        if: always() && steps.fetch_auth_data.outcome == 'success'
         id: tofu_destroy_local
         shell: bash
         run: |
