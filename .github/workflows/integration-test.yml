@@ -2,9 +2,10 @@ name: Integration Test - Terraform Provider
 
 # Idea:
 # 1. Build the provider from the latest pull
-# 2. Setup Terraform
-# 3. Execute the integration test script
-# 4. All changes must apply
+# 2. Setup Terraform and the btp CLI
+# 3. Fetch the SCC authentication data of the target subaccount with the GitHub OIDC token
+#    (no stored passwords, see .github/scripts/fetch_scc_authentication_data.sh)
+# 4. Execute the integration test script, all changes must apply
 # 5. Destroy the infrastructure
 
 on:
@@ -16,6 +17,11 @@ env:
   PATH_TO_TFSCRIPT: "integration"
   DEV_OVERRIDE: "config/provider-config-ghaction.txt"
   TEMP_PLAN_OUTPUT: "plan-output.tfplan"
+  # Pinned btp CLI, the download is verified against this SHA-256 (SAP publishes no checksums).
+  # To update: download the new archive from https://tools.hana.ondemand.com (btp CLI, Linux amd64),
+  # run `shasum -a 256` on it, and change both values.
+  BTP_CLI_VERSION: "2.116.3"
+  BTP_CLI_SHA256: "f7003924f914181d434bb6705b4a5bbff7c88f01f2e3c442cda76bb9b2a16ec6"
 
 permissions:
   contents: read
@@ -26,6 +32,11 @@ jobs:
     name: Integration Test for Terraform Provider
     runs-on: ubuntu-latest
 
+    # id-token is needed to request the GitHub OIDC token for the authentication data
+    permissions:
+      id-token: write
+      contents: read
+
     environment:
       name: scc
 
@@ -33,9 +44,6 @@ jobs:
       SCC_USERNAME: ${{ secrets.SCC_USERNAME }}
       SCC_PASSWORD: ${{ secrets.SCC_PASSWORD }}
       SCC_INSTANCE_URL: ${{ secrets.SCC_INSTANCE_URL }}
-      TF_VAR_subaccount: ${{ secrets.INTEGRATION_SUBACCOUNT_ID }}
-      TF_VAR_cloud_user: ${{ secrets.CLOUD_USER }}
-      TF_VAR_cloud_password: ${{ secrets.CLOUD_PASSWORD }}
 
     steps:
       - name: Check out Git repository
@@ -61,6 +69,30 @@ jobs:
         run: |
           go mod tidy && make install
 
+      - name: Install btp CLI
+        id: install_btp_cli
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Downloading the btp CLI means accepting the SAP developer license.
+          ARCHIVE="$RUNNER_TEMP/btp-cli-linux-amd64-${BTP_CLI_VERSION}.tar.gz"
+          curl -sSfL \
+            -b "eula_3_2_agreed=tools.hana.ondemand.com/developer-license-3_2.txt" \
+            -o "$ARCHIVE" \
+            "https://tools.hana.ondemand.com/additional/btp-cli-linux-amd64-${BTP_CLI_VERSION}.tar.gz"
+
+          # Fail if the downloaded file is not exactly the pinned one
+          echo "${BTP_CLI_SHA256}  ${ARCHIVE}" | sha256sum --check --strict -
+
+          mkdir -p "$RUNNER_TEMP/btp-cli"
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP/btp-cli"
+          echo "$RUNNER_TEMP/btp-cli/linux-amd64" >> "$GITHUB_PATH"
+
+          # The installed CLI must report the pinned version
+          VERSION_OUTPUT=$("$RUNNER_TEMP/btp-cli/linux-amd64/btp" --version)
+          echo "$VERSION_OUTPUT"
+          grep -qF "v${BTP_CLI_VERSION}" <<<"$VERSION_OUTPUT"
+
       - name: Remove init data and place override
         id: set_to_override
         shell: bash
@@ -68,6 +100,23 @@ jobs:
           rm -rf ${{ env.PATH_TO_TFSCRIPT }}/.terraform
           rm -rf ${{ env.PATH_TO_TFSCRIPT }}/.terraform.lock.hcl
           cp ${{ env.DEV_OVERRIDE }} ~/.terraformrc
+
+      # GitHub OIDC token -> btp CLI -> temporary service binding -> IAS -> XSUAA -> authentication
+      # data. Exports TF_VAR_authentication_data (masked) for the following steps and always
+      # deletes the binding again. See the header of the script for details.
+      # The data is valid for about 5 minutes, so this runs directly before the plan.
+      - name: Fetch SCC authentication data
+        id: fetch_auth_data
+        shell: bash
+        env:
+          BTP_CLI_URL: https://canary.cli.btp.int.sap
+          BTP_IDP: ${{ secrets.BTP_IDP }}
+          BTP_GLOBALACCOUNT: ${{ secrets.BTP_GLOBALACCOUNT }}
+          BTP_TARGET_SUBACCOUNT_ID: ${{ secrets.BTP_TARGET_SUBACCOUNT_ID }}
+          BTP_CONNECTIVITY_INSTANCE_ID: ${{ secrets.BTP_CONNECTIVITY_INSTANCE_ID }}
+          BTP_XSUAA_ORIGIN: ${{ secrets.BTP_XSUAA_ORIGIN }}
+          BTP_IAS_APP_CLIENT_ID: ${{ secrets.BTP_IAS_APP_CLIENT_ID }}
+        run: .github/scripts/fetch_scc_authentication_data.sh
 
       - name: Terraform Plan with local provider
         id: terraform_plan_local
@@ -131,7 +180,7 @@ jobs:
           exit 1
 
       - name: Terraform Destroy with local provider
-        if: always()
+        if: always() && steps.fetch_auth_data.outcome == 'success'
         id: terraform_destroy_local
         shell: bash
         run: |
